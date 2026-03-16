@@ -1,0 +1,943 @@
+import React, { useState, useEffect } from 'react';
+import { Settings, Users, Send, Trash2, Image as ImageIcon, MessageSquare, LogOut, Check, Lock, UserCircle, Archive, PlusCircle, History, ChevronDown, ChevronUp, CheckCircle, XCircle, Eye } from 'lucide-react';
+
+// --- Firebase Imports ---
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from 'firebase/auth';
+import { getFirestore, collection, doc, onSnapshot, setDoc, addDoc, deleteDoc, getDocs, updateDoc } from 'firebase/firestore';
+
+// --- Firebase Initialization ---
+// אנו משתמשים במשתני הסביבה המובנים במערכת
+const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+const app = Object.keys(firebaseConfig).length > 0 ? initializeApp(firebaseConfig) : null;
+const auth = app ? getAuth(app) : null;
+const db = app ? getFirestore(app) : null;
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'demo-padlet-app';
+
+// צבעים לפתקיות בסגנון פאדלט
+const noteColors = [
+  'bg-pink-100 border-pink-200 text-pink-900',
+  'bg-blue-100 border-blue-200 text-blue-900',
+  'bg-green-100 border-green-200 text-green-900',
+  'bg-yellow-100 border-yellow-200 text-yellow-900',
+  'bg-purple-100 border-purple-200 text-purple-900',
+  'bg-orange-100 border-orange-200 text-orange-900'
+];
+
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [role, setRole] = useState(null); // 'teacher' | 'student' | null
+  const [step, setStep] = useState('role_selection'); // 'role_selection', 'teacher_login', 'student_login', 'board'
+  const [globalStudentName, setGlobalStudentName] = useState('');
+  const [teacherPass, setTeacherPass] = useState('');
+  const [loginError, setLoginError] = useState('');
+  
+  // נתוני הלוח (השאלה והתמונה)
+  const [boardConfig, setBoardConfig] = useState({ question: '', imageUrl: '' });
+  // תשובות התלמידים הפעילות
+  const [answers, setAnswers] = useState([]);
+  const [approvedAnswers, setApprovedAnswers] = useState([]);
+  const [pendingAnswers, setPendingAnswers] = useState([]);
+  // לוחות מאורכבים
+  const [archivedBoards, setArchivedBoards] = useState([]);
+  
+  const [isLoading, setIsLoading] = useState(true);
+
+  // התחברות ל-Firebase
+  useEffect(() => {
+    if (!auth) {
+      setIsLoading(false);
+      return;
+    }
+
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (error) {
+        console.error("שגיאת התחברות:", error);
+      }
+    };
+    initAuth();
+
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+      setIsLoading(false);
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  // האזנה לנתונים בזמן אמת מ-Firestore
+  useEffect(() => {
+    if (!user || !db) return;
+
+    // נתיבים חוקיים למסד הנתונים הציבורי של האפליקציה
+    const configRef = doc(db, 'artifacts', appId, 'public', 'data', 'boardConfig', 'current_task');
+    const answersRef = collection(db, 'artifacts', appId, 'public', 'data', 'answers');
+    const archivesRef = collection(db, 'artifacts', appId, 'public', 'data', 'archived_boards');
+
+    // האזנה להגדרות הלוח
+    const unsubConfig = onSnapshot(configRef, (docSnap) => {
+      if (docSnap.exists()) {
+        setBoardConfig(docSnap.data());
+      }
+    }, (error) => console.error("שגיאה בטעינת הלוח:", error));
+
+    // האזנה לתשובות פעילות
+    const unsubAnswers = onSnapshot(answersRef, (snapshot) => {
+      const fetchedAnswers = [];
+      snapshot.forEach(doc => {
+        fetchedAnswers.push({ id: doc.id, ...doc.data() });
+      });
+      fetchedAnswers.sort((a, b) => b.timestamp - a.timestamp);
+      
+      // סינון התשובות בזיכרון (לפי חוקי המערכת)
+      setApprovedAnswers(fetchedAnswers.filter(a => a.status === 'approved' || !a.status));
+      setPendingAnswers(fetchedAnswers.filter(a => a.status === 'pending'));
+      setAnswers(fetchedAnswers);
+    }, (error) => console.error("שגיאה בטעינת התשובות:", error));
+
+    // האזנה לארכיון
+    const unsubArchives = onSnapshot(archivesRef, (snapshot) => {
+      const fetchedArchives = [];
+      snapshot.forEach(doc => {
+        fetchedArchives.push({ id: doc.id, ...doc.data() });
+      });
+      fetchedArchives.sort((a, b) => b.archivedAt - a.archivedAt);
+      setArchivedBoards(fetchedArchives);
+    }, (error) => console.error("שגיאה בטעינת הארכיון:", error));
+
+    return () => {
+      unsubConfig();
+      unsubAnswers();
+      unsubArchives();
+    };
+  }, [user]);
+
+  if (isLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-50 font-sans" dir="rtl">
+        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600"></div>
+      </div>
+    );
+  }
+
+  if (!app) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-50 p-4 font-sans text-center" dir="rtl">
+        <div className="bg-red-100 text-red-700 p-6 rounded-xl shadow-lg max-w-md">
+          <h2 className="text-xl font-bold mb-2">خطأ في النظام</h2>
+          <p>فشل الاتصال بقاعدة البيانات. التطبيق يتطلب بيئة تدعم Firebase.</p>
+        </div>
+      </div>
+    );
+  }
+
+  // מסך בחירת תפקיד
+  if (step === 'role_selection') {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center bg-gradient-to-br from-blue-50 to-indigo-100 p-4 font-sans" dir="rtl">
+        <div className="text-center mb-10">
+          <img 
+            src="https://i.postimg.cc/y8vFgxkx/Whats-App-Image-2025-11-10-at-18-26-39.jpg" 
+            alt="شعار المدرسة" 
+            className="h-32 md:h-40 mx-auto mb-6 rounded-2xl shadow-sm object-contain bg-white p-2"
+          />
+          <h2 className="text-2xl md:text-3xl font-bold text-indigo-800 mb-2">تخصص علم المعلومات والبيانات</h2>
+          <h1 className="text-4xl md:text-5xl font-extrabold text-indigo-900 mb-6 mt-4">تحدي اليوم</h1>
+          <p className="text-lg text-indigo-700">اختر دورك للبدء</p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 w-full max-w-4xl">
+          <button 
+            onClick={() => setStep('student_login')}
+            className="flex flex-col items-center justify-center bg-white p-8 rounded-2xl shadow-xl hover:shadow-2xl hover:-translate-y-1 transition-all duration-300 border-2 border-transparent hover:border-blue-400 group"
+          >
+            <div className="bg-blue-100 p-4 rounded-full mb-4 group-hover:bg-blue-200 transition-colors">
+              <Users size={48} className="text-blue-600" />
+            </div>
+            <h2 className="text-2xl font-bold text-gray-800">أنا طالب/ة</h2>
+            <p className="text-gray-500 mt-2">الدخول للإجابة على السؤال</p>
+          </button>
+
+          <button 
+            onClick={() => { setRole('viewer'); setStep('board'); }}
+            className="flex flex-col items-center justify-center bg-white p-8 rounded-2xl shadow-xl hover:shadow-2xl hover:-translate-y-1 transition-all duration-300 border-2 border-transparent hover:border-green-400 group"
+          >
+            <div className="bg-green-100 p-4 rounded-full mb-4 group-hover:bg-green-200 transition-colors">
+              <Eye size={48} className="text-green-600" />
+            </div>
+            <h2 className="text-2xl font-bold text-gray-800">مشاهدة اللوحة</h2>
+            <p className="text-gray-500 mt-2">متابعة إجابات الزملاء</p>
+          </button>
+
+          <button 
+            onClick={() => setStep('teacher_login')}
+            className="flex flex-col items-center justify-center bg-white p-8 rounded-2xl shadow-xl hover:shadow-2xl hover:-translate-y-1 transition-all duration-300 border-2 border-transparent hover:border-purple-400 group"
+          >
+            <div className="bg-purple-100 p-4 rounded-full mb-4 group-hover:bg-purple-200 transition-colors">
+              <Settings size={48} className="text-purple-600" />
+            </div>
+            <h2 className="text-2xl font-bold text-gray-800">أنا معلم/ة</h2>
+            <p className="text-gray-500 mt-2">إدارة اللوحة والأسئلة</p>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (step === 'teacher_login') {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center bg-gradient-to-br from-purple-50 to-pink-100 p-4 font-sans" dir="rtl">
+        <div className="bg-white p-8 rounded-2xl shadow-xl w-full max-w-md">
+          <div className="flex justify-center mb-6">
+            <div className="bg-purple-100 p-4 rounded-full">
+              <Lock size={40} className="text-purple-600" />
+            </div>
+          </div>
+          <h2 className="text-2xl font-bold text-center text-gray-800 mb-6">دخول المعلم</h2>
+          <div className="space-y-4">
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">كلمة المرور</label>
+              <input
+                type="password"
+                value={teacherPass}
+                onChange={(e) => { setTeacherPass(e.target.value); setLoginError(''); }}
+                className="w-full p-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-purple-500"
+                placeholder="أدخل كلمة المرور..."
+              />
+              {loginError && <p className="text-red-500 text-sm mt-1">{loginError}</p>}
+            </div>
+            <button
+              onClick={() => {
+                if (teacherPass === '1234') {
+                  setRole('teacher');
+                  setStep('board');
+                } else {
+                  setLoginError('كلمة المرور غير صحيحة');
+                }
+              }}
+              className="w-full bg-purple-600 text-white py-3 rounded-xl font-bold hover:bg-purple-700 transition-colors"
+            >
+              دخول
+            </button>
+            <button
+              onClick={() => setStep('role_selection')}
+              className="w-full text-gray-500 py-2 hover:text-gray-800 transition-colors"
+            >
+              رجوع
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (step === 'student_login') {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center bg-gradient-to-br from-blue-50 to-cyan-100 p-4 font-sans" dir="rtl">
+        <div className="bg-white p-8 rounded-2xl shadow-xl w-full max-w-md">
+          <div className="flex justify-center mb-6">
+            <div className="bg-blue-100 p-4 rounded-full">
+              <UserCircle size={40} className="text-blue-600" />
+            </div>
+          </div>
+          <h2 className="text-2xl font-bold text-center text-gray-800 mb-6">دخول الطالب</h2>
+          <div className="space-y-4">
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">اسمك</label>
+              <input
+                type="text"
+                value={globalStudentName}
+                onChange={(e) => { setGlobalStudentName(e.target.value); setLoginError(''); }}
+                className="w-full p-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500"
+                placeholder="مثال: أحمد"
+              />
+              {loginError && <p className="text-red-500 text-sm mt-1">{loginError}</p>}
+            </div>
+            <button
+              onClick={() => {
+                if (globalStudentName.trim().length > 0) {
+                  setRole('student');
+                  setStep('board');
+                } else {
+                  setLoginError('يرجى إدخال اسم');
+                }
+              }}
+              className="w-full bg-blue-600 text-white py-3 rounded-xl font-bold hover:bg-blue-700 transition-colors"
+            >
+              ابدأ!
+            </button>
+            <button
+              onClick={() => setStep('role_selection')}
+              className="w-full text-gray-500 py-2 hover:text-gray-800 transition-colors"
+            >
+              رجوع
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-gray-50 font-sans" dir="rtl">
+      {/* Header */}
+      <header className="bg-white shadow-sm border-b border-gray-200 sticky top-0 z-10">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex justify-between items-center">
+          <div className="flex items-center gap-3">
+            <div className={`p-2 rounded-lg ${role === 'teacher' ? 'bg-purple-100 text-purple-600' : role === 'viewer' ? 'bg-green-100 text-green-600' : 'bg-blue-100 text-blue-600'}`}>
+              {role === 'teacher' ? <Settings size={24} /> : role === 'viewer' ? <Eye size={24} /> : <Users size={24} />}
+            </div>
+            <h1 className="text-2xl font-bold text-gray-900">
+              {role === 'teacher' ? 'لوحة تحكم المعلم' : role === 'viewer' ? 'تحدي اليوم' : `مرحباً، ${globalStudentName}`}
+            </h1>
+          </div>
+          <button 
+            onClick={() => { setRole(null); setStep('role_selection'); setTeacherPass(''); }}
+            className="flex items-center gap-2 text-gray-500 hover:text-gray-900 transition-colors"
+          >
+            <LogOut size={18} />
+            <span className="hidden sm:inline">تسجيل الخروج</span>
+          </button>
+        </div>
+      </header>
+
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        {role === 'teacher' ? (
+          <TeacherView 
+            boardConfig={boardConfig} 
+            answers={answers} 
+            approvedAnswers={approvedAnswers}
+            pendingAnswers={pendingAnswers}
+            archivedBoards={archivedBoards}
+            db={db}
+            appId={appId}
+          />
+        ) : role === 'viewer' ? (
+          <ViewerView boardConfig={boardConfig} approvedAnswers={approvedAnswers} />
+        ) : (
+          <>
+            <StudentView boardConfig={boardConfig} globalStudentName={globalStudentName} db={db} appId={appId} />
+            <div className="mt-12">
+              <SharedBoard answers={approvedAnswers} summary={boardConfig.summary} />
+            </div>
+          </>
+        )}
+      </main>
+    </div>
+  );
+}
+
+// ==========================================
+// מרכיב תצוגת צופה (לתלמיד שכבר ענה)
+// ==========================================
+function ViewerView({ boardConfig, approvedAnswers }) {
+  if (!boardConfig.question && approvedAnswers.length === 0) {
+    return (
+      <div className="bg-white rounded-2xl shadow-sm p-12 text-center border border-gray-100">
+        <div className="inline-block p-4 bg-green-50 rounded-full mb-4">
+          <Eye size={48} className="text-green-300" />
+        </div>
+        <h2 className="text-2xl font-bold text-gray-700">لا توجد مهمة نشطة حالياً</h2>
+        <p className="text-gray-500 mt-2">يرجى الانتظار حتى يقوم المعلم بتحديث اللوحة...</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-8">
+      {boardConfig.question && (
+        <div className="bg-white rounded-2xl shadow-sm p-6 md:p-8 text-center border border-gray-100">
+          <h2 className="text-2xl font-bold text-gray-900 mb-6">{boardConfig.question}</h2>
+          {boardConfig.imageUrl && (
+            <img 
+              src={boardConfig.imageUrl} 
+              alt="صورة المهمة" 
+              className="max-h-[300px] mx-auto rounded-xl shadow-md object-contain"
+              onError={(e) => {
+                e.target.onerror = null; 
+                e.target.src = 'https://via.placeholder.com/600x400?text=Image+Not+Found';
+              }}
+            />
+          )}
+        </div>
+      )}
+      <SharedBoard answers={approvedAnswers} summary={boardConfig.summary} />
+    </div>
+  );
+}
+
+// ==========================================
+// מרכיב תצוגת מורה (עם ארכיון)
+// ==========================================
+function TeacherView({ boardConfig, answers, approvedAnswers, pendingAnswers, archivedBoards, db, appId }) {
+  const [activeTab, setActiveTab] = useState('current'); // 'current' | 'archive' | 'approvals'
+  
+  const [question, setQuestion] = useState(boardConfig.question || '');
+  const [imageUrl, setImageUrl] = useState(boardConfig.imageUrl || '');
+  const [summary, setSummary] = useState(boardConfig.summary || '');
+  const [isSaving, setIsSaving] = useState(false);
+  const [showConfirmClear, setShowConfirmClear] = useState(false);
+  const [showConfirmArchive, setShowConfirmArchive] = useState(false);
+  
+  const [expandedArchiveId, setExpandedArchiveId] = useState(null);
+
+  useEffect(() => {
+    setQuestion(boardConfig.question || '');
+    setImageUrl(boardConfig.imageUrl || '');
+    setSummary(boardConfig.summary || '');
+  }, [boardConfig]);
+
+  const handleUpdateBoard = async (e) => {
+    e.preventDefault();
+    setIsSaving(true);
+    try {
+      const configRef = doc(db, 'artifacts', appId, 'public', 'data', 'boardConfig', 'current_task');
+      await setDoc(configRef, { 
+        question, 
+        imageUrl,
+        summary,
+        updatedAt: Date.now()
+      }, { merge: true });
+      
+      const btn = document.getElementById('save-btn');
+      const originalText = btn.innerText;
+      btn.innerHTML = '<span class="flex items-center gap-2"><Check size={18}/> تم التحديث بنجاح</span>';
+      btn.classList.add('bg-green-600', 'hover:bg-green-700');
+      btn.classList.remove('bg-indigo-600', 'hover:bg-indigo-700');
+      
+      setTimeout(() => {
+        btn.innerText = originalText;
+        btn.classList.remove('bg-green-600', 'hover:bg-green-700');
+        btn.classList.add('bg-indigo-600', 'hover:bg-indigo-700');
+      }, 2000);
+
+    } catch (error) {
+      console.error("שגיאה בעדכון הלוח:", error);
+    }
+    setIsSaving(false);
+  };
+
+  const handleClearBoard = async () => {
+    setShowConfirmClear(false);
+    try {
+      const answersRef = collection(db, 'artifacts', appId, 'public', 'data', 'answers');
+      const snapshot = await getDocs(answersRef);
+      const deletePromises = snapshot.docs.map(docSnap => deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'answers', docSnap.id)));
+      await Promise.all(deletePromises);
+    } catch (error) {
+      console.error("שגיאה בניקוי הלוח:", error);
+    }
+  };
+
+  const handleArchiveBoard = async () => {
+    setShowConfirmArchive(false);
+    try {
+      const currentQuestion = boardConfig.question || '';
+      const currentImageUrl = boardConfig.imageUrl || '';
+      const currentSummary = boardConfig.summary || '';
+      
+      const answersRef = collection(db, 'artifacts', appId, 'public', 'data', 'answers');
+      const snapshot = await getDocs(answersRef);
+      // בארכיון נשמור רק תשובות מאושרות
+      const currentAnswers = snapshot.docs.map(docSnap => ({id: docSnap.id, ...docSnap.data()})).filter(a => a.status === 'approved' || !a.status);
+
+      // שמירה לארכיון אם יש שאלה או תשובות
+      if (currentQuestion || currentAnswers.length > 0) {
+        const archivesRef = collection(db, 'artifacts', appId, 'public', 'data', 'archived_boards');
+        await addDoc(archivesRef, {
+          question: currentQuestion,
+          imageUrl: currentImageUrl,
+          summary: currentSummary,
+          archivedAt: Date.now(),
+          answers: currentAnswers
+        });
+      }
+
+      // מחיקת התשובות הפעילות
+      const deletePromises = snapshot.docs.map(docSnap => deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'answers', docSnap.id)));
+      await Promise.all(deletePromises);
+
+      // איפוס הלוח הפעיל
+      const configRef = doc(db, 'artifacts', appId, 'public', 'data', 'boardConfig', 'current_task');
+      await setDoc(configRef, { question: '', imageUrl: '', summary: '', updatedAt: Date.now() });
+      
+      setActiveTab('archive'); // מעבר לארכיון אחרי הפעולה
+    } catch (error) {
+      console.error("שגיאה בארכוב הלוח:", error);
+    }
+  };
+
+  // פונקציות לאישור או דחיית תשובות
+  const handleApproveAnswer = async (id) => {
+    try {
+      const answerRef = doc(db, 'artifacts', appId, 'public', 'data', 'answers', id);
+      await updateDoc(answerRef, { status: 'approved' });
+    } catch (error) {
+      console.error("שגיאה באישור התשובה:", error);
+    }
+  };
+
+  const handleRejectAnswer = async (id) => {
+    try {
+      const answerRef = doc(db, 'artifacts', appId, 'public', 'data', 'answers', id);
+      await deleteDoc(answerRef);
+    } catch (error) {
+      console.error("שגיאה בדחיית התשובה:", error);
+    }
+  };
+
+  return (
+    <div>
+      {/* תפריט ניווט של המורה */}
+      <div className="flex gap-4 mb-8 border-b border-gray-200 pb-2 overflow-x-auto">
+        <button 
+          onClick={() => setActiveTab('current')}
+          className={`flex items-center gap-2 pb-2 px-2 text-lg font-bold border-b-4 transition-colors whitespace-nowrap ${
+            activeTab === 'current' ? 'border-purple-600 text-purple-700' : 'border-transparent text-gray-500 hover:text-gray-800'
+          }`}
+        >
+          <Settings size={20} /> اللوحة الحالية
+        </button>
+        <button 
+          onClick={() => setActiveTab('approvals')}
+          className={`flex items-center gap-2 pb-2 px-2 text-lg font-bold border-b-4 transition-colors whitespace-nowrap relative ${
+            activeTab === 'approvals' ? 'border-purple-600 text-purple-700' : 'border-transparent text-gray-500 hover:text-gray-800'
+          }`}
+        >
+          <CheckCircle size={20} /> الإجابات المعلقة
+          {pendingAnswers.length > 0 && (
+            <span className="bg-red-500 text-white text-xs rounded-full h-5 w-5 flex items-center justify-center absolute -top-2 -right-3 shadow-sm animate-pulse">
+              {pendingAnswers.length}
+            </span>
+          )}
+        </button>
+        <button 
+          onClick={() => setActiveTab('archive')}
+          className={`flex items-center gap-2 pb-2 px-2 text-lg font-bold border-b-4 transition-colors whitespace-nowrap ${
+            activeTab === 'archive' ? 'border-purple-600 text-purple-700' : 'border-transparent text-gray-500 hover:text-gray-800'
+          }`}
+        >
+          <History size={20} /> الأرشيف ({archivedBoards.length})
+        </button>
+      </div>
+
+      {activeTab === 'current' ? (
+        // תצוגת הלוח הפעיל
+        <>
+          <div className="bg-white rounded-2xl shadow-md p-6 border border-gray-100 mb-8">
+            <h2 className="text-xl font-bold text-gray-800 mb-6 flex items-center gap-2">
+              <Settings className="text-purple-500" size={24} />
+              إعداد المهمة الحالية
+            </h2>
+            
+            <form onSubmit={handleUpdateBoard} className="space-y-6">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <div className="space-y-4">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">السؤال / المهمة للطلاب</label>
+                    <textarea
+                      value={question}
+                      onChange={(e) => setQuestion(e.target.value)}
+                      placeholder="اكتب هنا السؤال الذي سيراه الطلاب..."
+                      className="w-full p-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-purple-500 focus:border-purple-500 transition-all min-h-[120px] resize-none"
+                      required
+                    />
+                  </div>
+                  
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1 flex items-center gap-2">
+                      <ImageIcon size={16} /> رابط الصورة (URL)
+                    </label>
+                    <input
+                      type="url"
+                      value={imageUrl}
+                      onChange={(e) => setImageUrl(e.target.value)}
+                      placeholder="https://example.com/image.jpg"
+                      className="w-full p-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-purple-500 focus:border-purple-500 transition-all text-left"
+                      dir="ltr"
+                    />
+                    <p className="text-xs text-gray-500 mt-2">
+                      * بسبب قيود التخزين، يجب لصق رابط لصورة موجودة على الإنترنت (انقر بزر الماوس الأيمن على صورة في الويب -{'>'} نسخ عنوان الصورة).
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">الملخص / الإجابة الصحيحة (اختياري)</label>
+                    <textarea
+                      value={summary}
+                      onChange={(e) => setSummary(e.target.value)}
+                      placeholder="اكتب هنا الملخص أو الإجابة النموذجية..."
+                      className="w-full p-3 border border-amber-300 rounded-xl focus:ring-2 focus:ring-amber-500 focus:border-amber-500 transition-all min-h-[80px] resize-none bg-amber-50"
+                    />
+                  </div>
+
+                  <div className="flex gap-4 pt-4">
+                    <button
+                      id="save-btn"
+                      type="submit"
+                      disabled={isSaving}
+                      className="flex-1 bg-indigo-600 text-white py-3 px-4 rounded-xl font-medium hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 transition-colors disabled:opacity-70 flex items-center justify-center gap-2 shadow-sm"
+                    >
+                      {isSaving ? 'جاري الحفظ...' : 'تحديث اللوحة'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="bg-gray-50 rounded-xl border border-gray-200 p-4 flex flex-col items-center justify-center min-h-[250px]">
+                  <span className="text-sm text-gray-500 mb-2 font-medium">معاينة الصورة:</span>
+                  {imageUrl ? (
+                    <img 
+                      src={imageUrl} 
+                      alt="معاينة الصورة" 
+                      className="max-h-[200px] object-contain rounded-lg shadow-sm"
+                      onError={(e) => {
+                        e.target.onerror = null; 
+                        e.target.src = 'https://via.placeholder.com/400x200?text=Image+Not+Found';
+                      }}
+                    />
+                  ) : (
+                    <div className="text-gray-400 flex flex-col items-center gap-2">
+                      <ImageIcon size={48} className="opacity-20" />
+                      <span>لم يتم تحديد صورة</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </form>
+
+            <div className="mt-10 pt-6 border-t border-gray-100 grid grid-cols-1 md:grid-cols-2 gap-4">
+              
+              {/* אזור ארכיון */}
+              <div className="bg-blue-50 p-4 rounded-xl border border-blue-100 flex flex-col justify-between">
+                <div className="mb-4">
+                  <h3 className="font-bold text-blue-800 flex items-center gap-2"><Archive size={18}/> بدء لوحة جديدة</h3>
+                  <p className="text-sm text-blue-600">سيتم حفظ اللوحة الحالية (مع إجابات الطلاب) في الأرشيف وفتح لوحة جديدة فارغة.</p>
+                </div>
+                {showConfirmArchive ? (
+                  <div className="flex gap-2">
+                    <button onClick={handleArchiveBoard} className="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-blue-700">تأكيد الأرشفة</button>
+                    <button onClick={() => setShowConfirmArchive(false)} className="bg-gray-200 text-gray-800 px-4 py-2 rounded-lg text-sm font-medium hover:bg-gray-300">إلغاء</button>
+                  </div>
+                ) : (
+                  <button onClick={() => setShowConfirmArchive(true)} className="self-start flex items-center gap-2 bg-white border border-blue-300 text-blue-700 px-4 py-2 rounded-lg text-sm font-medium hover:bg-blue-100 transition-colors shadow-sm">
+                    <PlusCircle size={16} /> أرشفة وبدء لوحة جديدة
+                  </button>
+                )}
+              </div>
+
+              {/* אזור מחיקה */}
+              <div className="bg-red-50 p-4 rounded-xl border border-red-100 flex flex-col justify-between">
+                <div className="mb-4">
+                  <h3 className="font-bold text-red-800 flex items-center gap-2"><Trash2 size={18}/> منطقة الخطر</h3>
+                  <p className="text-sm text-red-600">هذا سيؤدي إلى مسح جميع إجابات الطلاب من اللوحة الحالية (بدون حفظ).</p>
+                </div>
+                {showConfirmClear ? (
+                  <div className="flex gap-2">
+                    <button onClick={handleClearBoard} className="bg-red-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-red-700">نعم، احذف الإجابات</button>
+                    <button onClick={() => setShowConfirmClear(false)} className="bg-gray-200 text-gray-800 px-4 py-2 rounded-lg text-sm font-medium hover:bg-gray-300">إلغاء</button>
+                  </div>
+                ) : (
+                  <button onClick={() => setShowConfirmClear(true)} className="self-start flex items-center gap-2 bg-white border border-red-300 text-red-600 px-4 py-2 rounded-lg text-sm font-medium hover:bg-red-100 transition-colors shadow-sm">
+                    <Trash2 size={16} /> مسح جميع الإجابات
+                  </button>
+                )}
+              </div>
+
+            </div>
+          </div>
+          
+          {/* מראה למורה גם את הלוח הנוכחי */}
+          <div className="mt-12">
+            <SharedBoard answers={approvedAnswers} summary={boardConfig.summary} />
+          </div>
+        </>
+      ) : activeTab === 'approvals' ? (
+        // תצוגת אישורים (ממתינים)
+        <div className="space-y-6">
+          <div className="flex justify-between items-center mb-4">
+            <h2 className="text-xl font-bold text-gray-800">إجابات بانتظار الموافقة</h2>
+            <span className="bg-orange-100 text-orange-800 py-1 px-3 rounded-full text-sm font-bold">
+              {pendingAnswers.length} إجابات
+            </span>
+          </div>
+
+          {pendingAnswers.length === 0 ? (
+            <div className="bg-white rounded-2xl p-12 text-center border border-gray-200">
+              <CheckCircle size={48} className="mx-auto text-green-300 mb-4" />
+              <h3 className="text-xl font-bold text-gray-700">لا توجد إجابات معلقة حالياً</h3>
+              <p className="text-gray-500">تمت مراجعة جميع الإجابات.</p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {pendingAnswers.map(ans => (
+                <div key={ans.id} className="bg-white rounded-xl shadow-md border-t-4 border-orange-400 p-5 flex flex-col justify-between">
+                  <div>
+                    <h4 className="font-bold text-lg mb-2 text-gray-800 flex items-center gap-2">
+                      <UserCircle size={20} className="text-gray-400" /> {ans.name}
+                    </h4>
+                    <p className="text-gray-600 whitespace-pre-wrap mb-4 bg-gray-50 p-3 rounded-lg border border-gray-100">
+                      {ans.text}
+                    </p>
+                    <div className="text-xs text-gray-400 font-mono mb-4" dir="ltr">
+                      {new Date(ans.timestamp).toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="flex gap-2 mt-auto">
+                    <button 
+                      onClick={() => handleApproveAnswer(ans.id)}
+                      className="flex-1 bg-green-100 hover:bg-green-200 text-green-700 py-2 rounded-lg font-bold flex justify-center items-center gap-1 transition-colors"
+                    >
+                      <Check size={18} /> موافقة
+                    </button>
+                    <button 
+                      onClick={() => handleRejectAnswer(ans.id)}
+                      className="flex-1 bg-red-100 hover:bg-red-200 text-red-700 py-2 rounded-lg font-bold flex justify-center items-center gap-1 transition-colors"
+                    >
+                      <XCircle size={18} /> حذف
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        // תצוגת ארכיון
+        <div className="space-y-6">
+          {archivedBoards.length === 0 ? (
+            <div className="bg-white rounded-2xl p-12 text-center border border-gray-200">
+              <Archive size={48} className="mx-auto text-gray-300 mb-4" />
+              <h3 className="text-xl font-bold text-gray-700">الأرشيف فارغ</h3>
+              <p className="text-gray-500">اللوحات التي تقوم بأرشفتها ستظهر هنا.</p>
+            </div>
+          ) : (
+            archivedBoards.map(board => (
+              <div key={board.id} className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
+                <div 
+                  className="p-6 cursor-pointer hover:bg-gray-50 flex justify-between items-center transition-colors"
+                  onClick={() => setExpandedArchiveId(expandedArchiveId === board.id ? null : board.id)}
+                >
+                  <div>
+                    <div className="text-sm text-gray-500 mb-1 font-mono" dir="ltr">
+                      {new Date(board.archivedAt).toLocaleString()}
+                    </div>
+                    <h3 className="text-lg font-bold text-gray-800 line-clamp-1">{board.question || 'لوحة بدون سؤال'}</h3>
+                    <div className="text-sm text-purple-600 mt-1 font-medium">{board.answers?.length || 0} إجابات</div>
+                  </div>
+                  <div>
+                    {expandedArchiveId === board.id ? <ChevronUp size={24} className="text-gray-400" /> : <ChevronDown size={24} className="text-gray-400" />}
+                  </div>
+                </div>
+                
+                {expandedArchiveId === board.id && (
+                  <div className="p-6 border-t border-gray-100 bg-gray-50">
+                    {board.imageUrl && (
+                      <div className="mb-6 flex justify-center">
+                        <img src={board.imageUrl} alt="صورة اللوحة" className="max-h-[200px] rounded-xl shadow-sm object-contain" />
+                      </div>
+                    )}
+                    
+                    <h4 className="font-bold text-gray-700 mb-4 border-b pb-2">الإجابات المؤرشفة:</h4>
+                    <SharedBoard answers={board.answers || []} hideTitle={true} summary={board.summary} />
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ==========================================
+// מרכיב תצוגת תלמיד
+// ==========================================
+function StudentView({ boardConfig, globalStudentName, db, appId }) {
+  const [answer, setAnswer] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (!globalStudentName.trim() || !answer.trim()) return;
+
+    setIsSubmitting(true);
+    try {
+      const answersRef = collection(db, 'artifacts', appId, 'public', 'data', 'answers');
+      await addDoc(answersRef, {
+        name: globalStudentName,
+        text: answer,
+        timestamp: Date.now(),
+        // בחירת צבע אקראי לפתקית של התלמיד
+        colorIndex: Math.floor(Math.random() * noteColors.length),
+        status: 'pending' // סטטוס ממתין לאישור
+      });
+      
+      setAnswer('');
+      setSubmitted(true);
+      setTimeout(() => setSubmitted(false), 5000); // השארנו את ההודעה קצת יותר זמן
+    } catch (error) {
+      console.error("שגיאה בשליחת התשובה:", error);
+    }
+    setIsSubmitting(false);
+  };
+
+  if (!boardConfig.question) {
+    return (
+      <div className="bg-white rounded-2xl shadow-sm p-12 text-center border border-gray-100">
+        <div className="inline-block p-4 bg-blue-50 rounded-full mb-4">
+          <MessageSquare size={48} className="text-blue-300" />
+        </div>
+        <h2 className="text-2xl font-bold text-gray-700">لم يقم المعلم بنشر مهمة بعد</h2>
+        <p className="text-gray-500 mt-2">يرجى الانتظار حتى يقوم المعلم بتحديث اللوحة...</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="bg-white rounded-2xl shadow-lg overflow-hidden border border-gray-100">
+      <div className="md:flex">
+        {/* אזור השאלה והתמונה */}
+        <div className="md:w-1/2 bg-blue-50 p-6 md:p-8 flex flex-col justify-center">
+          <h2 className="text-2xl md:text-3xl font-bold text-gray-900 mb-6 leading-tight">
+            {boardConfig.question}
+          </h2>
+          
+          {boardConfig.imageUrl && (
+            <div className="rounded-xl overflow-hidden shadow-md bg-white">
+              <img 
+                src={boardConfig.imageUrl} 
+                alt="صورة المهمة" 
+                className="w-full max-h-[300px] object-contain"
+                onError={(e) => {
+                  e.target.onerror = null; 
+                  e.target.src = 'https://via.placeholder.com/600x400?text=Image+Not+Found';
+                }}
+              />
+            </div>
+          )}
+        </div>
+
+        {/* אזור מענה התלמיד */}
+        <div className="md:w-1/2 p-6 md:p-8 bg-white">
+          <h3 className="text-lg font-bold text-gray-800 mb-6 flex items-center gap-2">
+            <Send className="text-blue-500" size={20} />
+            أضف إجابتك إلى اللوحة
+          </h3>
+          
+          <form onSubmit={handleSubmit} className="space-y-5">
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">إجابتك</label>
+              <textarea
+                value={answer}
+                onChange={(e) => setAnswer(e.target.value)}
+                placeholder="اكتب إجابتك هنا..."
+                className="w-full p-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all min-h-[120px] resize-none bg-gray-50"
+                required
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={isSubmitting || !answer.trim()}
+              className={`w-full py-3 px-4 rounded-xl font-bold text-white transition-all shadow-md flex items-center justify-center gap-2 ${
+                submitted 
+                  ? 'bg-orange-500 hover:bg-orange-600' 
+                  : 'bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700'
+              } disabled:opacity-50 disabled:cursor-not-allowed`}
+            >
+              {isSubmitting ? (
+                'جاري الإرسال...'
+              ) : submitted ? (
+                <> <CheckCircle size={20} /> تم الإرسال! في انتظار موافقة المعلم </>
+              ) : (
+                <> <Send size={20} /> انشر على اللوحة </>
+              )}
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ==========================================
+// מרכיב הלוח השיתופי (Padlet Style Grid)
+// ==========================================
+function SharedBoard({ answers, hideTitle = false, summary }) {
+  return (
+    <div className={hideTitle ? "" : "mt-8"}>
+      {!hideTitle && (
+        <div className="flex items-center gap-3 mb-6">
+          <h2 className="text-2xl font-black text-gray-800">تحدي اليوم</h2>
+          <span className="bg-indigo-100 text-indigo-800 py-1 px-3 rounded-full text-sm font-bold">
+            {answers.length} إجابات
+          </span>
+        </div>
+      )}
+
+      {summary && (
+        <div className="mb-8 bg-gradient-to-r from-amber-50 to-yellow-100 border border-amber-200 rounded-2xl p-6 shadow-sm relative overflow-hidden">
+          <div className="absolute top-0 right-0 bg-amber-400 text-amber-900 px-4 py-1 rounded-bl-xl font-bold text-sm shadow-sm">
+            إجابة المعلم / الملخص
+          </div>
+          <h3 className="text-xl font-bold text-amber-900 mb-2 mt-2 flex items-center gap-2">
+            <CheckCircle className="text-amber-600" size={24} />
+            الخلاصة
+          </h3>
+          <p className="text-lg text-amber-900 whitespace-pre-wrap leading-relaxed">
+            {summary}
+          </p>
+        </div>
+      )}
+
+      {answers.length === 0 ? (
+        <div className="bg-white/60 backdrop-blur border-2 border-dashed border-gray-300 rounded-3xl p-16 text-center">
+          <p className="text-gray-500 text-lg">اللوحة فارغة حالياً. ستظهر الإجابات هنا...</p>
+        </div>
+      ) : (
+        /* שימוש ב- CSS Columns (masonry-like layout) עבור עיצוב דמוי פאדלט */
+        <div className="columns-1 sm:columns-2 md:columns-3 lg:columns-4 gap-6 space-y-6">
+          {answers.map((ans) => {
+            // בחירת עיצוב לפתקית
+            const colorClass = ans.colorIndex !== undefined 
+              ? noteColors[ans.colorIndex % noteColors.length] 
+              : noteColors[ans.name.length % noteColors.length];
+              
+            return (
+              <div 
+                key={ans.id || ans.timestamp} 
+                className={`break-inside-avoid rounded-xl p-5 shadow-sm hover:shadow-md transition-shadow border-t-4 flex flex-col ${colorClass} relative`}
+              >
+                {/* נעץ וירטואלי */}
+                <div className="absolute top-2 left-1/2 transform -translate-x-1/2 w-3 h-3 rounded-full bg-black/10 shadow-inner"></div>
+                
+                <h4 className="font-bold text-lg mb-3 mt-2 border-b border-black/10 pb-2 flex items-center gap-2">
+                  <span className="w-8 h-8 rounded-full bg-white/50 flex items-center justify-center text-sm">
+                    {ans.name.charAt(0)}
+                  </span>
+                  {ans.name}
+                </h4>
+                
+                <p className="text-base whitespace-pre-wrap leading-relaxed">
+                  {ans.text}
+                </p>
+                
+                <div className="mt-4 pt-3 text-xs opacity-60 text-left font-mono" dir="ltr">
+                  {new Date(ans.timestamp).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
